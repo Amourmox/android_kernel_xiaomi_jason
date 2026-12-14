@@ -1,0 +1,166 @@
+name: Build Jason Kernel (BakaSU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bakasu_ref:
+        description: "BakaSU ref (branch/tag/commit). Leave empty for latest main."
+        required: false
+        default: ""
+  push:
+    branches: [ "15.0" ]
+    paths:
+      - ".github/workflows/build-bakasu.yml"
+      - "arch/arm64/configs/jason_defconfig"
+      - "fs/**"
+      - "drivers/**"
+      - "kernel/**"
+      - "security/**"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex git libelf-dev \
+            libncurses5-dev libssl-dev lld llvm dwarves zip xz-utils \
+            python3 ca-certificates
+
+      - name: Setup BakaSU (latest)
+        env:
+          BAKASU_REF: ${{ github.event.inputs.bakasu_ref }}
+        run: |
+          set -euo pipefail
+          # Integrate latest BakaSU (KernelSU fork) into drivers/kernelsu
+          if [ -n "${BAKASU_REF}" ]; then
+            curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s -- "${BAKASU_REF}"
+          else
+            curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
+          fi
+          echo "KSU_VERSION=$(cd KernelSU && { git describe --tags --always 2>/dev/null || git rev-parse --short HEAD; })" >> "$GITHUB_ENV"
+
+      - name: Setup toolchain (Proton Clang)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/toolchains"
+          cd "$HOME/toolchains"
+          if [ ! -d proton-clang ]; then
+            git clone --depth=1 https://github.com/kdrag0n/proton-clang.git proton-clang
+          fi
+          echo "$HOME/toolchains/proton-clang/bin" >> "$GITHUB_PATH"
+
+      - name: Build kernel
+        env:
+          ARCH: arm64
+          SUBARCH: arm64
+        run: |
+          set -euo pipefail
+          export KBUILD_BUILD_USER="Amourmox"
+          export KBUILD_BUILD_HOST="github-actions"
+          export PATH="$HOME/toolchains/proton-clang/bin:$PATH"
+          export CC="clang"
+          export CROSS_COMPILE="aarch64-linux-gnu-"
+          export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
+          export CROSS_COMPILE_COMPAT="arm-linux-gnueabi-"
+          export AR="llvm-ar"
+          export NM="llvm-nm"
+          export OBJCOPY="llvm-objcopy"
+          export OBJDUMP="llvm-objdump"
+          export STRIP="llvm-strip"
+          export LD="ld.lld"
+
+          make O=out mrproper || true
+          make O=out ARCH=arm64 jason_defconfig
+          make -j"$(nproc --all)" O=out ARCH=arm64 \
+            CC="ccache clang" \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            2>&1 | tee build.log
+
+          echo "KERNEL_IMAGE=$PWD/out/arch/arm64/boot/Image.gz-dtb" >> "$GITHUB_ENV"
+
+      - name: Package AnyKernel3
+        run: |
+          set -euo pipefail
+          if [ ! -f "$KERNEL_IMAGE" ]; then
+            # fallback for different image names
+            KERNEL_IMAGE=$(find out/arch/arm64/boot -maxdepth 1 -type f \( -name 'Image.gz-dtb' -o -name 'Image-dtb' -o -name 'Image.gz' -o -name 'Image' \) | head -n1)
+          fi
+          test -n "$KERNEL_IMAGE" && test -f "$KERNEL_IMAGE"
+
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/.github
+          cp "$KERNEL_IMAGE" AnyKernel3/
+
+          # basic AnyKernel3 config for jason (sdm660) A/B or A-only depending on ROM; keep generic
+          cat > AnyKernel3/anykernel.sh << 'AK'
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          ### AnyKernel setup
+          # global properties
+          properties() { '
+          kernel.string=BakaSU Kernel for Mi Note 3 (jason) by Amourmox
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=jason
+          device.name2=Mi Note 3
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          ### AnyKernel install
+          ## boot shell variables
+          block=auto
+          is_slot_device=auto
+          ramdisk_compression=auto
+          patch_vbmeta_flag=auto
+          no_magisk_check=1
+
+          . tools/ak3-core.sh
+
+          dump_boot
+
+          write_boot
+          ## end boot install
+          AK
+
+          cd AnyKernel3
+          ZIP_NAME="BakaSU-jason-${KSU_VERSION:-latest}-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "../${ZIP_NAME}" ./*
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BakaSU-jason-${{ env.KSU_VERSION }}
+          path: |
+            BakaSU-jason-*.zip
+            out/arch/arm64/boot/Image*
+            build.log
+          if-no-files-found: warn
+
+      - name: Upload to Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            BakaSU-jason-*.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
