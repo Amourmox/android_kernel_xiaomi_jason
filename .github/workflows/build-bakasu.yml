@@ -155,7 +155,8 @@ jobs:
           AK
 
           cd AnyKernel3
-          ZIP_NAME="BakaSU-jason-${KSU_VERSION:-latest}-$(date +%Y%m%d-%H%M).zip"
+          # fixed name so the release asset is always replaced (no unzip step for users)
+          ZIP_NAME="BakaSU-jason-latest.zip"
           zip -r9 "../dist/${ZIP_NAME}" ./*
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
 
@@ -164,17 +165,19 @@ jobs:
           set -euo pipefail
           ls -lh dist/
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: BakaSU-jason-${{ env.KSU_VERSION }}
-          path: dist/*
-          if-no-files-found: error
-
-      - name: Upload to Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/')
+      # Publish as two separate release assets (direct download, no artifact zip)
+      - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: bakasu-latest
+          name: BakaSU jason (latest build)
+          body: |
+            Auto-built from ${{ github.sha }}.
+            Two files:
+            - Image.gz-dtb (kernel image)
+            - BakaSU-jason-latest.zip (AnyKernel3 flashable)
           files: dist/*
+          draft: false
+          prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
