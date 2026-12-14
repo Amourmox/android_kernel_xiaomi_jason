@@ -103,6 +103,10 @@ jobs:
           echo "KERNEL_IMAGE=$KERNEL_IMAGE" >> "$GITHUB_ENV"
           echo "KERNEL_IMAGE_NAME=$(basename "$KERNEL_IMAGE")" >> "$GITHUB_ENV"
 
+          # final deliverables: keep only the flashable image, separately
+          mkdir -p dist
+          cp "$KERNEL_IMAGE" "dist/$(basename "$KERNEL_IMAGE")"
+
       - name: Package AnyKernel3
         run: |
           set -euo pipefail
@@ -152,23 +156,25 @@ jobs:
 
           cd AnyKernel3
           ZIP_NAME="BakaSU-jason-${KSU_VERSION:-latest}-$(date +%Y%m%d-%H%M).zip"
-          zip -r9 "../${ZIP_NAME}" ./*
+          zip -r9 "../dist/${ZIP_NAME}" ./*
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Show final deliverables
+        run: |
+          set -euo pipefail
+          ls -lh dist/
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: BakaSU-jason-${{ env.KSU_VERSION }}
-          path: |
-            BakaSU-jason-*.zip
-            build.log
+          path: dist/*
           if-no-files-found: error
 
       - name: Upload to Release (on tag)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            BakaSU-jason-*.zip
+          files: dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
