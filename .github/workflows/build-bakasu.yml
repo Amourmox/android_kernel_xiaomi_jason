@@ -89,22 +89,30 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             2>&1 | tee build.log
 
-          echo "KERNEL_IMAGE=$PWD/out/arch/arm64/boot/Image.gz-dtb" >> "$GITHUB_ENV"
+          # Prefer flashable/compressed images (avoid raw 50MB+ Image)
+          BOOT_DIR="$PWD/out/arch/arm64/boot"
+          KERNEL_IMAGE=""
+          for name in Image.gz-dtb Image.lz4-dtb Image.lzo-dtb Image-dtb Image.gz Image.lz4 Image.lzo Image; do
+            if [ -f "$BOOT_DIR/$name" ]; then
+              KERNEL_IMAGE="$BOOT_DIR/$name"
+              break
+            fi
+          done
+          test -n "$KERNEL_IMAGE" && test -f "$KERNEL_IMAGE"
+          echo "Kernel image selected: $KERNEL_IMAGE"
+          echo "KERNEL_IMAGE=$KERNEL_IMAGE" >> "$GITHUB_ENV"
+          echo "KERNEL_IMAGE_NAME=$(basename "$KERNEL_IMAGE")" >> "$GITHUB_ENV"
 
       - name: Package AnyKernel3
         run: |
           set -euo pipefail
-          if [ ! -f "$KERNEL_IMAGE" ]; then
-            # fallback for different image names
-            KERNEL_IMAGE=$(find out/arch/arm64/boot -maxdepth 1 -type f \( -name 'Image.gz-dtb' -o -name 'Image-dtb' -o -name 'Image.gz' -o -name 'Image' \) | head -n1)
-          fi
           test -n "$KERNEL_IMAGE" && test -f "$KERNEL_IMAGE"
 
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
           rm -rf AnyKernel3/.git AnyKernel3/.github
           cp "$KERNEL_IMAGE" AnyKernel3/
 
-          # basic AnyKernel3 config for jason (sdm660) A/B or A-only depending on ROM; keep generic
+          # basic AnyKernel3 config for jason (sdm660) A-only (Mi Note 3)
           cat > AnyKernel3/anykernel.sh << 'AK'
           ### AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
@@ -128,7 +136,7 @@ jobs:
           ### AnyKernel install
           ## boot shell variables
           block=auto
-          is_slot_device=auto
+          is_slot_device=0
           ramdisk_compression=auto
           patch_vbmeta_flag=auto
           no_magisk_check=1
@@ -137,6 +145,7 @@ jobs:
 
           dump_boot
 
+          # flash kernel image from zip root (AnyKernel3 picks up supported names)
           write_boot
           ## end boot install
           AK
@@ -152,9 +161,8 @@ jobs:
           name: BakaSU-jason-${{ env.KSU_VERSION }}
           path: |
             BakaSU-jason-*.zip
-            out/arch/arm64/boot/Image*
             build.log
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Upload to Release (on tag)
         if: startsWith(github.ref, 'refs/tags/')
