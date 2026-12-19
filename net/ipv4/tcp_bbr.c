@@ -131,12 +131,13 @@ static u32 bbr_bw_to_pacing_rate(struct sock *sk, u32 bw, int gain)
 static void bbr_init_pacing_rate_from_rtt(struct sock *sk)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
+	struct bbr *bbr = inet_csk_ca(sk);
 	u64 bw;
 	u32 rtt_us;
 
 	if (tp->srtt_us) {
 		rtt_us = max(tp->srtt_us >> 3, 1U);
-		inet_csk_ca(sk)->has_seen_rtt = 1;
+		bbr->has_seen_rtt = 1;
 	} else {
 		rtt_us = USEC_PER_MSEC;
 	}
